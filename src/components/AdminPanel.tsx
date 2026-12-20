@@ -4,6 +4,8 @@ import {
   ArrowLeft,
   Cloud,
   Download,
+  Eye,
+  EyeOff,
   ImagePlus,
   LogIn,
   LogOut,
@@ -250,6 +252,7 @@ export function AdminPanel({
   const [statusNote, setStatusNote] = useState('');
   const [photoError, setPhotoError] = useState('');
   const [confirmReset, setConfirmReset] = useState(false);
+  const [showLivePreview, setShowLivePreview] = useState(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
 
@@ -335,8 +338,8 @@ export function AdminPanel({
               Admin Panel
             </h1>
             <p className="mt-1 text-[13.5px] text-[#6B6B6B]">
-              Edit, add, or delete anything on your website. Changes save automatically in this
-              browser.
+              Every edit updates your website immediately and auto-saves live when signed in with
+              Google.
             </p>
           </div>
         </div>
@@ -345,6 +348,19 @@ export function AdminPanel({
           {statusNote ? (
             <span className="mr-1 text-[13px] font-medium text-[#0A0A0A]">{statusNote}</span>
           ) : null}
+
+          <button
+            type="button"
+            onClick={() => setShowLivePreview((prev) => !prev)}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#DEDEDE] bg-white px-4 py-2 text-[13px] font-medium text-[#262626] transition-colors hover:border-[#0A0A0A]"
+          >
+            {showLivePreview ? (
+              <EyeOff className="h-3.5 w-3.5" strokeWidth={1.8} />
+            ) : (
+              <Eye className="h-3.5 w-3.5" strokeWidth={1.8} />
+            )}
+            <span>{showLivePreview ? 'Hide preview' : 'Live preview'}</span>
+          </button>
 
           <button
             type="button"
@@ -454,7 +470,7 @@ export function AdminPanel({
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#0A0A0A] px-4 py-1.5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#262626] disabled:opacity-60"
               >
                 <Cloud className="h-3.5 w-3.5" strokeWidth={1.8} />
-                <span>{cloudState === 'syncing' ? 'Saving...' : 'Save to Firebase'}</span>
+                <span>{cloudState === 'syncing' ? 'Syncing live...' : 'Save now'}</span>
               </button>
               <button
                 type="button"
@@ -477,6 +493,63 @@ export function AdminPanel({
           )}
         </div>
       </div>
+
+      {showLivePreview ? (
+        <div className="mt-5 rounded-2xl border border-[#EAEAEA] bg-white p-5 sm:p-6">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-[#EFEFEF] pb-3">
+            <p className="text-[12.5px] font-medium text-[#737373]">
+              Live preview · Updates immediately as you edit
+            </p>
+            <button
+              type="button"
+              onClick={onBackToSite}
+              className="cursor-pointer text-[12.5px] font-medium text-[#0A0A0A] underline decoration-[#D4D4D4] underline-offset-4 hover:decoration-[#0A0A0A]"
+            >
+              Open full site
+            </button>
+          </div>
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-[auto_1fr_220px] md:items-center">
+            {content.profile.photo ? (
+              <img
+                src={content.profile.photo}
+                alt={content.profile.name}
+                referrerPolicy="no-referrer"
+                className="h-24 w-20 rounded-xl object-cover object-top"
+              />
+            ) : (
+              <div className="flex h-24 w-20 items-center justify-center rounded-xl bg-[#F2F2F2] text-[12px] text-[#737373]">
+                No photo
+              </div>
+            )}
+            <div className="min-w-0">
+              <p className="text-[12.5px] text-[#6B6B6B]">{content.profile.role}</p>
+              <h2 className="font-display truncate text-xl font-extrabold tracking-tight text-[#0A0A0A]">
+                {content.profile.name || 'Your Name'}
+              </h2>
+              <p className="mt-1 line-clamp-2 text-[13.5px] leading-relaxed text-[#525252]">
+                {content.profile.heroBio}
+              </p>
+              <p className="mt-1.5 text-[12.5px] text-[#737373]">
+                {[content.profile.email, content.profile.phone].filter(Boolean).join(' · ')}
+              </p>
+            </div>
+            <div className="space-y-1 border-t border-[#EFEFEF] pt-3 text-[12.5px] text-[#525252] md:border-l md:border-t-0 md:pl-5 md:pt-0">
+              <p className="tabular-nums">
+                {content.projects.length} Portfolio projects
+              </p>
+              <p className="tabular-nums">
+                {content.services.length} Services · {content.futurePlans.length} Future plans
+              </p>
+              <p className="tabular-nums">
+                {content.blogPosts.length} Blog posts · {content.faqs.length} FAQs
+              </p>
+              <p className="tabular-nums">
+                {content.messages.length} Inbox messages
+              </p>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {storageWarning ? (
         <p className="mt-4 rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-4 py-3 text-[13.5px] text-[#991B1B]">

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   addDoc,
@@ -8,6 +8,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   setDoc,
@@ -144,6 +145,20 @@ function mergeWithDefaults(parsed: Partial<SiteContent> | null | undefined): Sit
   };
 }
 
+function serializePublicContent(target: SiteContent): string {
+  return JSON.stringify({
+    profile: target.profile,
+    projects: target.projects,
+    blogPosts: target.blogPosts,
+    services: target.services,
+    processSteps: target.processSteps,
+    toolGroups: target.toolGroups,
+    futurePlans: target.futurePlans,
+    upcomingItems: target.upcomingItems,
+    faqs: target.faqs,
+  });
+}
+
 function loadInitialContent(): SiteContent {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -157,16 +172,21 @@ function loadInitialContent(): SiteContent {
 export type CloudSyncState = 'idle' | 'syncing' | 'synced' | 'error';
 
 export function useSiteContent() {
-  const [content, setContent] = useState<SiteContent>(loadInitialContent);
+  const [content, setContentState] = useState<SiteContent>(loadInitialContent);
   const [storageWarning, setStorageWarning] = useState('');
   const [cloudState, setCloudState] = useState<CloudSyncState>('idle');
   const [cloudMessage, setCloudMessage] = useState('');
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
 
+  const isDirtyRef = useRef(false);
+  const lastSavedJsonRef = useRef<string>('');
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const contentRef = useRef<SiteContent>(content);
+  contentRef.current = content;
+
   const isAdminUser =
-    Boolean(user?.email) &&
-    user?.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+    Boolean(user?.email) && user?.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
 
   // Persist local cache whenever content changes
   useEffect(() => {
@@ -189,40 +209,187 @@ export function useSiteContent() {
     return unsubscribe;
   }, []);
 
-  // Validate connection and fetch public portfolio content from Firestore once on mount
+  // Write public site content to Firestore
+  const saveToCloud = useCallback(async (overrideContent?: SiteContent): Promise<boolean> => {
+    const target = overrideContent ?? contentRef.current;
+    const serialized = serializePublicContent(target);
+    if (serialized.length > 900_000) {
+      setCloudState('error');
+      setCloudMessage(
+        'Content is too large for Firestore (1 MB limit). Please use a smaller photo or an image URL.'
+      );
+      return false;
+    }
+
+    const payload = {
+      ...JSON.parse(serialized),
+      updatedAt: new Date().toISOString(),
+    };
+
+    setCloudState('syncing');
+    setCloudMessage('Saving live to Firebase...');
+    const fullPath = `${CONTENT_DOC_PATH}/${CONTENT_DOC_ID}`;
+    try {
+      await setDoc(doc(db, CONTENT_DOC_PATH, CONTENT_DOC_ID), payload);
+      lastSavedJsonRef.current = serialized;
+      isDirtyRef.current = false;
+      setCloudState('synced');
+      setCloudMessage('Live · Saved to Firebase (moonblog-90139).');
+      return true;
+    } catch (error) {
+      setCloudState('error');
+      try {
+        handleFirestoreError(error, OperationType.WRITE, fullPath);
+      } catch {
+        setCloudMessage(
+          'Could not save live. Sign in with pro.shumsunnahar@gmail.com and publish firestore.rules.'
+        );
+      }
+      return false;
+    }
+  }, []);
+
+  // Wrap state updater so every local edit immediately marks dirty & schedules live auto-save
+  const setContent = useCallback(
+    (updater: SiteContent | ((prev: SiteContent) => SiteContent)) => {
+      isDirtyRef.current = true;
+      setContentState(updater);
+    },
+    []
+  );
+
+  // Debounced live auto-save to Firestore whenever admin edits content
+  useEffect(() => {
+    if (!authReady || !isAdminUser || !isDirtyRef.current) return;
+
+    const currentSerialized = serializePublicContent(content);
+    if (currentSerialized === lastSavedJsonRef.current) {
+      isDirtyRef.current = false;
+      return;
+    }
+
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+
+    setCloudState('syncing');
+    setCloudMessage('Syncing changes live...');
+
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      void saveToCloud(contentRef.current);
+    }, 900);
+
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+      }
+    };
+  }, [content, authReady, isAdminUser, saveToCloud]);
+
+  // Real-time onSnapshot listener on public portfolio_content/main so every visitor/tab updates LIVE
+  useEffect(() => {
+    let active = true;
+    void testConnection();
+
+    const docRef = doc(db, CONTENT_DOC_PATH, CONTENT_DOC_ID);
+    const unsubscribe = onSnapshot(
+      docRef,
+      (snapshot) => {
+        if (!active) return;
+        if (snapshot.exists()) {
+          // Ignore server echoes while local unsaved edits are queued
+          if (isDirtyRef.current) return;
+          const remote = snapshot.data() as Partial<SiteContent>;
+          const merged = mergeWithDefaults(remote);
+          lastSavedJsonRef.current = serializePublicContent(merged);
+          setContentState((prev) => ({
+            ...merged,
+            messages: prev.messages,
+          }));
+          setCloudState('synced');
+          setCloudMessage('Live sync active · moonblog-90139');
+        } else {
+          setCloudState('idle');
+          setCloudMessage(
+            'Connected to moonblog-90139. Sign in with Google to publish edits live.'
+          );
+        }
+      },
+      (error) => {
+        if (!active) return;
+        setCloudState('error');
+        const raw = error instanceof Error ? error.message : String(error);
+        setCloudMessage(
+          raw.includes('permission') || raw.includes('PERMISSION_DENIED')
+            ? 'Firestore rules blocked live sync. Paste firestore.rules into moonblog-90139.'
+            : 'Could not reach Firestore right now. Changes are saved locally.'
+        );
+      }
+    );
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Manual one-shot refresh from Firestore
   const loadFromCloud = useCallback(async () => {
     try {
-      await testConnection();
       const ref = doc(db, CONTENT_DOC_PATH, CONTENT_DOC_ID);
       const snapshot = await getDoc(ref);
       if (snapshot.exists()) {
         const remote = snapshot.data() as Partial<SiteContent>;
-        setContent((prev) => ({
-          ...mergeWithDefaults(remote),
+        const merged = mergeWithDefaults(remote);
+        lastSavedJsonRef.current = serializePublicContent(merged);
+        isDirtyRef.current = false;
+        setContentState((prev) => ({
+          ...merged,
           messages: prev.messages,
         }));
         setCloudState('synced');
-        setCloudMessage('Loaded from Firebase (moonblog-90139).');
+        setCloudMessage('Live · Loaded latest from Firebase.');
       } else {
         setCloudState('idle');
-        setCloudMessage('Connected to moonblog-90139. Save from Admin Panel to publish content.');
+        setCloudMessage('No cloud content published yet.');
       }
-    } catch (error) {
+    } catch {
       setCloudState('error');
-      const raw = error instanceof Error ? error.message : String(error);
-      setCloudMessage(
-        raw.includes('permission') || raw.includes('PERMISSION_DENIED')
-          ? 'Firestore rules blocked read. Paste firestore.rules into moonblog-90139.'
-          : 'Could not reach Firestore yet. Using saved local copy.'
-      );
+      setCloudMessage('Could not load from Firestore. Check rules and connection.');
     }
   }, []);
 
+  // Real-time inbox listener when authenticated as the owner
   useEffect(() => {
-    void loadFromCloud();
-  }, [loadFromCloud]);
+    if (!authReady || !isAdminUser) return;
+    const q = query(
+      collection(db, MESSAGES_COLLECTION),
+      orderBy('createdAtMs', 'desc'),
+      limit(50)
+    );
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const remoteMessages: InboxMessage[] = snap.docs.map((docSnap) => {
+          const data = docSnap.data() as Partial<InboxMessage>;
+          return {
+            id: docSnap.id,
+            name: String(data.name ?? ''),
+            email: String(data.email ?? ''),
+            message: String(data.message ?? ''),
+            createdAt: String(data.createdAt ?? ''),
+            createdAtMs: typeof data.createdAtMs === 'number' ? data.createdAtMs : 0,
+          };
+        });
+        setContentState((prev) => ({ ...prev, messages: remoteMessages }));
+      },
+      () => {
+        // Keep local messages silently if Firestore rules block inbox reads
+      }
+    );
+    return unsubscribe;
+  }, [authReady, isAdminUser]);
 
-  // Load inbox messages when authenticated as the owner
   const loadMessagesFromCloud = useCallback(async () => {
     if (!auth.currentUser) return;
     if (auth.currentUser.email?.toLowerCase() !== ADMIN_EMAIL.toLowerCase()) return;
@@ -244,22 +411,20 @@ export function useSiteContent() {
           createdAtMs: typeof data.createdAtMs === 'number' ? data.createdAtMs : 0,
         };
       });
-      setContent((prev) => ({ ...prev, messages: remoteMessages }));
+      setContentState((prev) => ({ ...prev, messages: remoteMessages }));
     } catch {
       // Keep local messages if rules or index aren't configured yet
     }
   }, []);
 
-  useEffect(() => {
-    if (authReady && isAdminUser) {
-      void loadMessagesFromCloud();
-    }
-  }, [authReady, isAdminUser, loadMessagesFromCloud]);
-
   const signInAdmin = useCallback(async () => {
     try {
-      await signInWithPopup(auth, googleProvider);
-      setCloudMessage('Signed in with Google.');
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (cred.user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase()) {
+        setCloudMessage('Signed in · Live auto-save enabled.');
+      } else {
+        setCloudMessage(`Signed in as ${cred.user.email} (read-only).`);
+      }
     } catch (error) {
       setCloudState('error');
       const msg = error instanceof Error ? error.message : 'Sign-in cancelled.';
@@ -272,53 +437,8 @@ export function useSiteContent() {
     setCloudMessage('Signed out.');
   }, []);
 
-  const saveToCloud = useCallback(async (overrideContent?: SiteContent): Promise<boolean> => {
-    const target = overrideContent ?? content;
-    const payload = {
-      profile: target.profile,
-      projects: target.projects,
-      blogPosts: target.blogPosts,
-      services: target.services,
-      processSteps: target.processSteps,
-      toolGroups: target.toolGroups,
-      futurePlans: target.futurePlans,
-      upcomingItems: target.upcomingItems,
-      faqs: target.faqs,
-      updatedAt: new Date().toISOString(),
-    };
-
-    const byteEstimate = JSON.stringify(payload).length;
-    if (byteEstimate > 900_000) {
-      setCloudState('error');
-      setCloudMessage(
-        'Content is too large for Firestore (1 MB limit). Please use a smaller photo or an image URL.'
-      );
-      return false;
-    }
-
-    setCloudState('syncing');
-    setCloudMessage('Saving to Firebase...');
-    const fullPath = `${CONTENT_DOC_PATH}/${CONTENT_DOC_ID}`;
-    try {
-      await setDoc(doc(db, CONTENT_DOC_PATH, CONTENT_DOC_ID), payload);
-      setCloudState('synced');
-      setCloudMessage('Saved to Firebase (moonblog-90139).');
-      return true;
-    } catch (error) {
-      setCloudState('error');
-      try {
-        handleFirestoreError(error, OperationType.WRITE, fullPath);
-      } catch {
-        setCloudMessage(
-          'Firebase denied write. Sign in with pro.shumsunnahar@gmail.com and publish firestore.rules.'
-        );
-      }
-      return false;
-    }
-  }, [content]);
-
   const deleteCloudMessage = useCallback(async (messageId: string) => {
-    setContent((prev) => ({
+    setContentState((prev) => ({
       ...prev,
       messages: prev.messages.filter((item) => item.id !== messageId),
     }));
@@ -334,12 +454,15 @@ export function useSiteContent() {
     }
   }, []);
 
-  const updateProfile = useCallback((patch: Partial<ProfileContent>) => {
-    setContent((prev) => ({
-      ...prev,
-      profile: { ...prev.profile, ...patch },
-    }));
-  }, []);
+  const updateProfile = useCallback(
+    (patch: Partial<ProfileContent>) => {
+      setContent((prev) => ({
+        ...prev,
+        profile: { ...prev.profile, ...patch },
+      }));
+    },
+    [setContent]
+  );
 
   const addMessage = useCallback(async (msg: Omit<InboxMessage, 'id' | 'createdAt'>) => {
     const nowMs = Date.now();
@@ -351,7 +474,7 @@ export function useSiteContent() {
       createdAtMs: nowMs,
     };
 
-    setContent((prev) => ({
+    setContentState((prev) => ({
       ...prev,
       messages: [localEntry, ...prev.messages],
     }));
@@ -364,7 +487,7 @@ export function useSiteContent() {
         createdAt,
         createdAtMs: nowMs,
       });
-      setContent((prev) => ({
+      setContentState((prev) => ({
         ...prev,
         messages: prev.messages.map((item) =>
           item.id === localEntry.id ? { ...item, id: docRef.id } : item
@@ -375,13 +498,16 @@ export function useSiteContent() {
     }
   }, []);
 
-  const replaceContent = useCallback((next: SiteContent) => {
-    setContent(next);
-  }, []);
+  const replaceContent = useCallback(
+    (next: SiteContent) => {
+      setContent(next);
+    },
+    [setContent]
+  );
 
   const resetToDefaults = useCallback(() => {
     setContent(createDefaultSiteContent());
-  }, []);
+  }, [setContent]);
 
   const exportJson = useCallback(() => {
     const blob = new Blob([JSON.stringify(content, null, 2)], { type: 'application/json' });
