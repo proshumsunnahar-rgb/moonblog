@@ -1,0 +1,39 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner() {
+      return request.auth != null
+        && request.auth.token.email == 'pro.shumsunnahar@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    match /portfolio_content/main {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isOwner();
+      allow delete: if isOwner();
+    }
+
+    match /portfolio_messages/{messageId} {
+      allow create: if request.resource.data.keys().hasOnly(['name', 'email', 'message', 'createdAt', 'createdAtMs'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 120
+        && request.resource.data.email is string
+        && request.resource.data.email.size() > 3
+        && request.resource.data.email.size() <= 160
+        && request.resource.data.message is string
+        && request.resource.data.message.size() > 0
+        && request.resource.data.message.size() <= 3000
+        && request.resource.data.createdAt is string
+        && request.resource.data.createdAt.size() <= 80
+        && request.resource.data.createdAtMs is number;
+      allow get, list, delete: if isOwner();
+      allow update: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

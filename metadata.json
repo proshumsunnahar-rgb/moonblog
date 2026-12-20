@@ -1,0 +1,6 @@
+{
+  "name": "Say Hello — Minimalist Personal Portfolio",
+  "description": "A clean monochrome personal portfolio, blog, and contact site featuring hand-drawn line art and minimalist typography.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
